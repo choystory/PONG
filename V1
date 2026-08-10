@@ -1,0 +1,225 @@
+# Console Pong in PowerShell.
+# Controls: W/S or Up/Down arrows to move. Press Q to quit.
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+function Clamp {
+    param(
+        [double]$Value,
+        [double]$Min,
+        [double]$Max
+    )
+
+    if ($Value -lt $Min) { return $Min }
+    if ($Value -gt $Max) { return $Max }
+    return $Value
+}
+
+function New-Ball {
+    param(
+        [int]$FieldWidth,
+        [int]$FieldHeight
+    )
+
+    $dir = if ((Get-Random -Minimum 0 -Maximum 2) -eq 0) { -1.0 } else { 1.0 }
+    $vy = (Get-Random -Minimum -0.6 -Maximum 0.6)
+    if ([Math]::Abs($vy) -lt 0.2) {
+        $vy = if ($vy -lt 0) { -0.2 } else { 0.2 }
+    }
+
+    return [pscustomobject]@{
+        X  = [double]([Math]::Floor($FieldWidth / 2))
+        Y  = [double]([Math]::Floor($FieldHeight / 2))
+        VX = 1.0 * $dir
+        VY = [double]$vy
+    }
+}
+
+function Draw-Frame {
+    param(
+        [int]$FieldWidth,
+        [int]$FieldHeight,
+        [double]$LeftPaddleY,
+        [double]$RightPaddleY,
+        [int]$PaddleSize,
+        [double]$BallX,
+        [double]$BallY,
+        [int]$LeftScore,
+        [int]$RightScore
+    )
+
+    $buffer = New-Object System.Text.StringBuilder
+
+    $topLine = '+' + ('-' * ($FieldWidth - 2)) + '+'
+    [void]$buffer.AppendLine($topLine)
+
+    for ($y = 1; $y -lt ($FieldHeight - 1); $y++) {
+        $line = New-Object System.Text.StringBuilder
+        [void]$line.Append('|')
+
+        for ($x = 1; $x -lt ($FieldWidth - 1); $x++) {
+            $char = ' '
+
+            $leftTop = [int][Math]::Round($LeftPaddleY)
+            $rightTop = [int][Math]::Round($RightPaddleY)
+            $ballCellX = [int][Math]::Round($BallX)
+            $ballCellY = [int][Math]::Round($BallY)
+
+            if ($x -eq 2 -and $y -ge $leftTop -and $y -lt ($leftTop + $PaddleSize)) {
+                $char = '#'
+            }
+            elseif ($x -eq ($FieldWidth - 3) -and $y -ge $rightTop -and $y -lt ($rightTop + $PaddleSize)) {
+                $char = '#'
+            }
+            elseif ($x -eq $ballCellX -and $y -eq $ballCellY) {
+                $char = 'O'
+            }
+            elseif ($x -eq [int][Math]::Floor($FieldWidth / 2)) {
+                if (($y % 2) -eq 0) {
+                    $char = ':'
+                }
+            }
+
+            [void]$line.Append($char)
+        }
+
+        [void]$line.Append('|')
+        [void]$buffer.AppendLine($line.ToString())
+    }
+
+    [void]$buffer.AppendLine($topLine)
+    [void]$buffer.AppendLine(("Score  You: {0}   AI: {1}" -f $LeftScore, $RightScore))
+    [void]$buffer.AppendLine('Move: W/S or Up/Down. Press Q to quit.')
+
+    [Console]::SetCursorPosition(0, 0)
+    [Console]::Write($buffer.ToString())
+}
+
+function Start-Pong {
+    $fieldWidth = 70
+    $fieldHeight = 24
+    $paddleSize = 4
+    $leftScore = 0
+    $rightScore = 0
+
+    $leftPaddleY = [double][Math]::Floor(($fieldHeight - $paddleSize) / 2)
+    $rightPaddleY = [double][Math]::Floor(($fieldHeight - $paddleSize) / 2)
+    $ball = New-Ball -FieldWidth $fieldWidth -FieldHeight $fieldHeight
+
+    $targetFrameMs = 16.0
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $lastFrameTime = 0.0
+
+    $origCursorVisible = [Console]::CursorVisible
+    $origTreatControlC = [Console]::TreatControlCAsInput
+
+    try {
+        [Console]::CursorVisible = $false
+        [Console]::TreatControlCAsInput = $false
+
+        if ([Console]::BufferWidth -lt $fieldWidth -or [Console]::WindowWidth -lt $fieldWidth -or [Console]::BufferHeight -lt ($fieldHeight + 4) -or [Console]::WindowHeight -lt ($fieldHeight + 4)) {
+            throw "Console window is too small. Resize to at least ${fieldWidth}x$($fieldHeight + 4)."
+        }
+
+        Clear-Host
+
+        while ($true) {
+            $elapsedMs = $sw.Elapsed.TotalMilliseconds
+            if (($elapsedMs - $lastFrameTime) -lt $targetFrameMs) {
+                continue
+            }
+
+            $dt = ($elapsedMs - $lastFrameTime) / $targetFrameMs
+            $lastFrameTime = $elapsedMs
+
+            while ([Console]::KeyAvailable) {
+                $key = [Console]::ReadKey($true)
+                switch ($key.Key) {
+                    'Q' { return }
+                    'W' { $leftPaddleY -= 1.4 * $dt }
+                    'S' { $leftPaddleY += 1.4 * $dt }
+                    'UpArrow' { $leftPaddleY -= 1.4 * $dt }
+                    'DownArrow' { $leftPaddleY += 1.4 * $dt }
+                }
+            }
+
+            $leftPaddleY = Clamp -Value $leftPaddleY -Min 1 -Max ($fieldHeight - 1 - $paddleSize)
+
+            $rightCenter = $rightPaddleY + ($paddleSize / 2.0)
+            if ($ball.Y -lt ($rightCenter - 0.3)) {
+                $rightPaddleY -= 1.0 * $dt
+            }
+            elseif ($ball.Y -gt ($rightCenter + 0.3)) {
+                $rightPaddleY += 1.0 * $dt
+            }
+            $rightPaddleY = Clamp -Value $rightPaddleY -Min 1 -Max ($fieldHeight - 1 - $paddleSize)
+
+            $nextX = $ball.X + ($ball.VX * $dt)
+            $nextY = $ball.Y + ($ball.VY * $dt)
+
+            if ($nextY -le 1) {
+                $nextY = 1
+                $ball.VY = [Math]::Abs($ball.VY)
+            }
+            elseif ($nextY -ge ($fieldHeight - 2)) {
+                $nextY = $fieldHeight - 2
+                $ball.VY = -[Math]::Abs($ball.VY)
+            }
+
+            if ($nextX -le 3) {
+                $leftTop = [int][Math]::Round($leftPaddleY)
+                if ([int][Math]::Round($nextY) -ge $leftTop -and [int][Math]::Round($nextY) -lt ($leftTop + $paddleSize)) {
+                    $nextX = 3
+                    $ball.VX = [Math]::Abs($ball.VX) * 1.04
+                    $offset = ($nextY - ($leftTop + ($paddleSize / 2.0)))
+                    $ball.VY += ($offset * 0.12)
+                }
+            }
+
+            if ($nextX -ge ($fieldWidth - 4)) {
+                $rightTop = [int][Math]::Round($rightPaddleY)
+                if ([int][Math]::Round($nextY) -ge $rightTop -and [int][Math]::Round($nextY) -lt ($rightTop + $paddleSize)) {
+                    $nextX = $fieldWidth - 4
+                    $ball.VX = -[Math]::Abs($ball.VX) * 1.04
+                    $offset = ($nextY - ($rightTop + ($paddleSize / 2.0)))
+                    $ball.VY += ($offset * 0.12)
+                }
+            }
+
+            if ($nextX -le 1) {
+                $rightScore++
+                $ball = New-Ball -FieldWidth $fieldWidth -FieldHeight $fieldHeight
+                $nextX = $ball.X
+                $nextY = $ball.Y
+            }
+            elseif ($nextX -ge ($fieldWidth - 2)) {
+                $leftScore++
+                $ball = New-Ball -FieldWidth $fieldWidth -FieldHeight $fieldHeight
+                $nextX = $ball.X
+                $nextY = $ball.Y
+            }
+
+            $speedCap = 2.6
+            if ([Math]::Abs($ball.VX) -gt $speedCap) {
+                $ball.VX = $speedCap * [Math]::Sign($ball.VX)
+            }
+            if ([Math]::Abs($ball.VY) -gt 1.8) {
+                $ball.VY = 1.8 * [Math]::Sign($ball.VY)
+            }
+
+            $ball.X = $nextX
+            $ball.Y = $nextY
+
+            Draw-Frame -FieldWidth $fieldWidth -FieldHeight $fieldHeight -LeftPaddleY $leftPaddleY -RightPaddleY $rightPaddleY -PaddleSize $paddleSize -BallX $ball.X -BallY $ball.Y -LeftScore $leftScore -RightScore $rightScore
+        }
+    }
+    finally {
+        [Console]::CursorVisible = $origCursorVisible
+        [Console]::TreatControlCAsInput = $origTreatControlC
+        [Console]::WriteLine('')
+        [Console]::WriteLine("Game over. Final score - You: $leftScore  AI: $rightScore")
+    }
+}
+
+Start-Pong
